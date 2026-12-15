@@ -50,6 +50,7 @@ npm run test:e2e         # Playwright E2E suite (set E2E_BASE_URL, E2E_ADMIN_EMA
 
 ## Documentation
 
+- [**Complete Technical Documentation & Extensibility Guide**](docs/COMPLETE_GUIDE.md)
 - [Local Setup & Admin Guide](docs/SETUP.md)
 - [Free-Tier Deployment Guide](docs/DEPLOYMENT.md)
 - [Architecture & Data Flow](docs/ARCHITECTURE.md)
