@@ -1,0 +1,12 @@
+name = "teamflow-keepalive"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["0 8 * * *"]
+
+[vars]
+# Override in Cloudflare dashboard or wrangler.toml before deploy
+SUPABASE_URL = "https://your-project-ref.supabase.co"
+# Set SUPABASE_ANON_KEY as a Wrangler secret or non-secret var:
+# npx wrangler secret put SUPABASE_ANON_KEY
