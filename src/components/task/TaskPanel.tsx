@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Loader2, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -54,9 +54,15 @@ export function TaskPanel({
 }: TaskPanelProps) {
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
+  const [timelineStart, setTimelineStart] = useState('');
+  const [timelineEnd, setTimelineEnd] = useState('');
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [uploadError, setUploadError] = useState<string | null>(null);
+
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPatchRef = useRef<UpdateTaskInput>({});
+  const inFlightCountRef = useRef(0);
+  const taskIdRef = useRef<string | null>(null);
 
   const uploadQueue = useAttachmentUpload({
     workspaceId,
@@ -66,11 +72,17 @@ export function TaskPanel({
 
   useEffect(() => {
     if (task) {
+      taskIdRef.current = task.id;
       setTitle(task.title);
       setNotes(task.notes);
+      setTimelineStart(task.timeline_start ?? '');
+      setTimelineEnd(task.timeline_end ?? '');
       setSaveState('idle');
       setUploadError(null);
+      pendingPatchRef.current = {};
       uploadQueue.resetQueue();
+    } else {
+      taskIdRef.current = null;
     }
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -83,27 +95,63 @@ export function TaskPanel({
     if (task && saveState === 'idle') {
       setTitle(task.title);
       setNotes(task.notes);
+      setTimelineStart(task.timeline_start ?? '');
+      setTimelineEnd(task.timeline_end ?? '');
     }
   }, [task, saveState]);
 
-  if (!task) return null;
+  const persistPatch = useCallback(
+    async (taskId: string, patch: UpdateTaskInput) => {
+      inFlightCountRef.current += 1;
+      setSaveState('saving');
+      try {
+        await onUpdateTask(taskId, patch);
+      } finally {
+        inFlightCountRef.current -= 1;
+        if (
+          inFlightCountRef.current === 0 &&
+          !debounceRef.current &&
+          Object.keys(pendingPatchRef.current).length === 0
+        ) {
+          setSaveState('saved');
+        }
+      }
+    },
+    [onUpdateTask],
+  );
 
-  const persistPatch = async (patch: UpdateTaskInput) => {
-    setSaveState('saving');
-    try {
-      await onUpdateTask(task.id, patch);
-      setSaveState('saved');
-    } catch {
-      setSaveState('idle');
+  const flushPending = useCallback(() => {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
     }
-  };
+    const patch = pendingPatchRef.current;
+    pendingPatchRef.current = {};
+    if (taskIdRef.current && Object.keys(patch).length > 0) {
+      void persistPatch(taskIdRef.current, patch);
+    }
+  }, [persistPatch]);
 
   const scheduleAutosave = (patch: UpdateTaskInput) => {
+    if (!task) return;
+    pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
     setSaveState('saving');
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
-      persistPatch(patch);
-    }, 500);
+      debounceRef.current = null;
+      const toSend = pendingPatchRef.current;
+      pendingPatchRef.current = {};
+      if (Object.keys(toSend).length > 0) {
+        void persistPatch(task.id, toSend);
+      }
+    }, 450);
+  };
+
+  if (!task) return null;
+
+  const handleClose = () => {
+    flushPending();
+    onClose();
   };
 
   const handleFilesSelected = async (files: File[]) => {
@@ -132,7 +180,7 @@ export function TaskPanel({
     <div className="fixed inset-0 z-50 flex justify-end">
       <div
         className="fixed inset-0 bg-black/30"
-        onClick={onClose}
+        onClick={handleClose}
         aria-hidden="true"
       />
       <aside
@@ -172,7 +220,7 @@ export function TaskPanel({
             </Button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               aria-label="Close panel"
               className="rounded p-1.5 text-[#676879] hover:bg-[#ECEDF5] hover:text-[#323338]"
             >
@@ -207,7 +255,9 @@ export function TaskPanel({
               </label>
               <select
                 value={task.group_id}
-                onChange={(e) => persistPatch({ group_id: e.target.value })}
+                onChange={(e) =>
+                  void persistPatch(task.id, { group_id: e.target.value })
+                }
                 className="h-9 w-full rounded-md border border-[#D0D4E4] bg-white px-2.5 text-sm text-[#323338]"
               >
                 {groups.map((g) => (
@@ -225,7 +275,9 @@ export function TaskPanel({
               <select
                 value={task.owner_id ?? ''}
                 onChange={(e) =>
-                  persistPatch({ owner_id: e.target.value || null })
+                  void persistPatch(task.id, {
+                    owner_id: e.target.value || null,
+                  })
                 }
                 className="h-9 w-full rounded-md border border-[#D0D4E4] bg-white px-2.5 text-sm text-[#323338]"
               >
@@ -245,7 +297,9 @@ export function TaskPanel({
               <select
                 value={task.status}
                 onChange={(e) =>
-                  persistPatch({ status: e.target.value as TaskStatus })
+                  void persistPatch(task.id, {
+                    status: e.target.value as TaskStatus,
+                  })
                 }
                 className="h-9 w-full rounded-md border border-[#D0D4E4] bg-white px-2.5 text-sm text-[#323338]"
               >
@@ -264,7 +318,7 @@ export function TaskPanel({
               <select
                 value={task.priority ?? ''}
                 onChange={(e) =>
-                  persistPatch({
+                  void persistPatch(task.id, {
                     priority: (e.target.value || null) as TaskPriority | null,
                   })
                 }
@@ -287,7 +341,9 @@ export function TaskPanel({
                 type="date"
                 value={task.due_date ?? ''}
                 onChange={(e) =>
-                  persistPatch({ due_date: e.target.value || null })
+                  void persistPatch(task.id, {
+                    due_date: e.target.value || null,
+                  })
                 }
               />
             </div>
@@ -299,14 +355,19 @@ export function TaskPanel({
                 </label>
                 <Input
                   type="date"
-                  value={task.timeline_start ?? ''}
+                  value={timelineStart}
                   onChange={(e) => {
-                    const start = e.target.value || null;
-                    const end =
-                      start && task.timeline_end && task.timeline_end < start
+                    const start = e.target.value;
+                    const nextEnd =
+                      start && timelineEnd && timelineEnd < start
                         ? start
-                        : task.timeline_end;
-                    persistPatch({ timeline_start: start, timeline_end: end });
+                        : timelineEnd;
+                    setTimelineStart(start);
+                    setTimelineEnd(nextEnd);
+                    void persistPatch(task.id, {
+                      timeline_start: start || null,
+                      timeline_end: nextEnd || null,
+                    });
                   }}
                 />
               </div>
@@ -316,13 +377,17 @@ export function TaskPanel({
                 </label>
                 <Input
                   type="date"
-                  value={task.timeline_end ?? ''}
-                  min={task.timeline_start ?? undefined}
+                  value={timelineEnd}
+                  min={timelineStart || undefined}
                   onChange={(e) => {
-                    const end = e.target.value || null;
-                    const start =
-                      end && !task.timeline_start ? end : task.timeline_start;
-                    persistPatch({ timeline_start: start, timeline_end: end });
+                    const end = e.target.value;
+                    const nextStart = end && !timelineStart ? end : timelineStart;
+                    setTimelineStart(nextStart);
+                    setTimelineEnd(end);
+                    void persistPatch(task.id, {
+                      timeline_start: nextStart || null,
+                      timeline_end: end || null,
+                    });
                   }}
                 />
               </div>

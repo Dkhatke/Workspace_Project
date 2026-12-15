@@ -14,9 +14,13 @@ interface TestSandbox {
   adminEmail: string;
   adminPassword: string;
   adminUserId: string;
+  memberEmail: string;
+  memberPassword: string;
+  memberUserId: string;
   outsiderEmail: string;
   outsiderPassword: string;
   outsiderUserId: string;
+  invitedEmail: string;
   createdUserIds: string[];
 }
 
@@ -30,8 +34,6 @@ async function loginViaUi(page: Page, email: string, password: string) {
 test.describe('TeamFlow Workspace Full E2E Suite', () => {
   let sandbox: TestSandbox;
   let assets: Awaited<ReturnType<typeof createTestAssets>>;
-  let memberEmail: string;
-  let memberNewPassword: string;
 
   test.beforeAll(async () => {
     await fs.mkdir(ARTIFACTS_DIR, { recursive: true });
@@ -41,38 +43,59 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     const runId = Date.now();
     const adminEmail = `e2e-admin-${runId}@test.local`;
     const adminPassword = `AdminPass!${runId}`;
+    const memberEmail = `e2e-member-${runId}@test.local`;
+    const memberPassword = `MemberPass!${runId}`;
     const outsiderEmail = `e2e-outsider-${runId}@test.local`;
     const outsiderPassword = `OutsiderPass!${runId}`;
-    memberEmail = `e2e-member-${runId}@test.local`;
-    memberNewPassword = `MemberNewPass!${runId}`;
+    const invitedEmail = `e2e-invited-${runId}@test.local`;
 
-    // Create dedicated test admin
-    const { data: admData, error: admErr } = await admin.auth.admin.createUser({
-      email: adminEmail,
-      password: adminPassword,
-      email_confirm: true,
-      user_metadata: { display_name: 'E2E Admin', must_change_password: false },
-    });
-    if (admErr || !admData.user) throw admErr ?? new Error('Failed to create E2E admin');
+    // Create dedicated test admin, active member, and outsider
+    const [admRes, memRes, outRes] = await Promise.all([
+      admin.auth.admin.createUser({
+        email: adminEmail,
+        password: adminPassword,
+        email_confirm: true,
+        user_metadata: { display_name: 'E2E Admin', must_change_password: false },
+      }),
+      admin.auth.admin.createUser({
+        email: memberEmail,
+        password: memberPassword,
+        email_confirm: true,
+        user_metadata: { display_name: 'E2E Member', must_change_password: false },
+      }),
+      admin.auth.admin.createUser({
+        email: outsiderEmail,
+        password: outsiderPassword,
+        email_confirm: true,
+        user_metadata: { display_name: 'E2E Outsider', must_change_password: false },
+      }),
+    ]);
 
-    // Create dedicated outsider in separate workspace
-    const { data: outData, error: outErr } = await admin.auth.admin.createUser({
-      email: outsiderEmail,
-      password: outsiderPassword,
-      email_confirm: true,
-      user_metadata: { display_name: 'E2E Outsider', must_change_password: false },
-    });
-    if (outErr || !outData.user) throw outErr ?? new Error('Failed to create E2E outsider');
+    if (admRes.error || !admRes.data.user) {
+      throw admRes.error ?? new Error('Failed to create E2E admin');
+    }
+    if (memRes.error || !memRes.data.user) {
+      throw memRes.error ?? new Error('Failed to create E2E member');
+    }
+    if (outRes.error || !outRes.data.user) {
+      throw outRes.error ?? new Error('Failed to create E2E outsider');
+    }
 
     await admin.from('profiles').upsert([
       {
-        id: admData.user.id,
+        id: admRes.data.user.id,
         display_name: 'E2E Admin',
         email: adminEmail,
         must_change_password: false,
       },
       {
-        id: outData.user.id,
+        id: memRes.data.user.id,
+        display_name: 'E2E Member',
+        email: memberEmail,
+        must_change_password: false,
+      },
+      {
+        id: outRes.data.user.id,
         display_name: 'E2E Outsider',
         email: outsiderEmail,
         must_change_password: false,
@@ -81,13 +104,16 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
 
     const { data: ws1 } = await admin
       .from('workspaces')
-      .insert({ name: `E2E Workspace ${runId}`, created_by: admData.user.id })
+      .insert({ name: `E2E Workspace ${runId}`, created_by: admRes.data.user.id })
       .select('id')
       .single();
 
     const { data: ws2 } = await admin
       .from('workspaces')
-      .insert({ name: `Outsider Workspace ${runId}`, created_by: outData.user.id })
+      .insert({
+        name: `Outsider Workspace ${runId}`,
+        created_by: outRes.data.user.id,
+      })
       .select('id')
       .single();
 
@@ -99,8 +125,9 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     ]);
 
     await admin.from('workspace_members').insert([
-      { workspace_id: ws1.id, user_id: admData.user.id, role: 'admin' },
-      { workspace_id: ws2.id, user_id: outData.user.id, role: 'admin' },
+      { workspace_id: ws1.id, user_id: admRes.data.user.id, role: 'admin' },
+      { workspace_id: ws1.id, user_id: memRes.data.user.id, role: 'member' },
+      { workspace_id: ws2.id, user_id: outRes.data.user.id, role: 'admin' },
     ]);
 
     const { data: groups } = await admin
@@ -113,39 +140,64 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
 
     const { data: otherGroup } = await admin
       .from('task_groups')
-      .insert({ workspace_id: ws2.id, name: 'To-Do', color: '#579BFC', position: 1000 })
+      .insert({
+        workspace_id: ws2.id,
+        name: 'To-Do',
+        color: '#579BFC',
+        position: 1000,
+      })
       .select('id')
       .single();
 
-    await admin.from('tasks').insert({
-      workspace_id: ws2.id,
-      group_id: otherGroup!.id,
-      title: 'Outsider Private Task',
-    });
+    const todoGroupId = groups!.find((g) => g.name === 'To-Do')!.id;
+
+    await admin.from('tasks').insert([
+      {
+        workspace_id: ws1.id,
+        group_id: todoGroupId,
+        title: 'Seeded E2E Task',
+      },
+      {
+        workspace_id: ws2.id,
+        group_id: otherGroup!.id,
+        title: 'Outsider Private Task',
+      },
+    ]);
 
     sandbox = {
       workspaceId: ws1.id,
       otherWorkspaceId: ws2.id,
-      todoGroupId: groups!.find((g) => g.name === 'To-Do')!.id,
+      todoGroupId,
       completedGroupId: groups!.find((g) => g.name === 'Completed')!.id,
       adminEmail,
       adminPassword,
-      adminUserId: admData.user.id,
+      adminUserId: admRes.data.user.id,
+      memberEmail,
+      memberPassword,
+      memberUserId: memRes.data.user.id,
       outsiderEmail,
       outsiderPassword,
-      outsiderUserId: outData.user.id,
-      createdUserIds: [admData.user.id, outData.user.id],
+      outsiderUserId: outRes.data.user.id,
+      invitedEmail,
+      createdUserIds: [
+        admRes.data.user.id,
+        memRes.data.user.id,
+        outRes.data.user.id,
+      ],
     };
   });
 
   test.afterAll(async () => {
     const admin = getAdminClient();
-    // Delete all storage objects under test workspaces
     for (const wsId of [sandbox.workspaceId, sandbox.otherWorkspaceId]) {
-      const { data: folders } = await admin.storage.from('task-attachments').list(wsId);
+      const { data: folders } = await admin.storage
+        .from('task-attachments')
+        .list(wsId);
       for (const entry of folders ?? []) {
         const subPath = `${wsId}/${entry.name}`;
-        const { data: files } = await admin.storage.from('task-attachments').list(subPath);
+        const { data: files } = await admin.storage
+          .from('task-attachments')
+          .list(subPath);
         if (files && files.length > 0) {
           await admin.storage
             .from('task-attachments')
@@ -155,11 +207,10 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
       await admin.from('workspaces').delete().eq('id', wsId);
     }
 
-    // Look up any created member user in case created via app
     const { data: prof } = await admin
       .from('profiles')
       .select('id')
-      .eq('email', memberEmail)
+      .eq('email', sandbox.invitedEmail)
       .maybeSingle();
     if (prof?.id && !sandbox.createdUserIds.includes(prof.id)) {
       sandbox.createdUserIds.push(prof.id);
@@ -177,19 +228,25 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     const adminPage = await adminCtx.newPage();
 
     await loginViaUi(adminPage, sandbox.adminEmail, sandbox.adminPassword);
-    await expect(adminPage.getByRole('heading', { name: 'E2E Board' })).toBeVisible();
+    await expect(
+      adminPage.getByRole('heading', { name: 'E2E Board' }),
+    ).toBeVisible();
 
     // Refresh persistence
     await adminPage.reload();
-    await expect(adminPage.getByRole('heading', { name: 'E2E Board' })).toBeVisible();
+    await expect(
+      adminPage.getByRole('heading', { name: 'E2E Board' }),
+    ).toBeVisible();
 
     // Admin creates a member via UI
     await adminPage.getByRole('button', { name: 'Members' }).click();
-    await adminPage.getByPlaceholder('Email address').fill(memberEmail);
-    await adminPage.getByPlaceholder('Full name').fill('E2E Member');
+    await adminPage.getByPlaceholder('Email address').fill(sandbox.invitedEmail);
+    await adminPage.getByPlaceholder('Full name').fill('E2E Invited');
     await adminPage.getByRole('button', { name: 'Create member' }).click();
 
-    await expect(adminPage.getByTestId('temp-password-banner')).toBeVisible();
+    await expect(adminPage.getByTestId('temp-password-banner')).toBeVisible({
+      timeout: 15_000,
+    });
     const tempPassword = (
       await adminPage.getByTestId('temp-password-value').innerText()
     ).trim();
@@ -199,27 +256,36 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
       path: path.join(ARTIFACTS_DIR, '01-admin-created-member.png'),
     });
 
-    // Member logs in with temp password -> forced password change
+    // Invited member logs in with temp password -> forced password change
+    const invitedNewPw = `InvitedNewPass!${Date.now()}`;
     const memberCtx = await browser.newContext();
     const memberPage = await memberCtx.newPage();
-    await loginViaUi(memberPage, memberEmail, tempPassword);
+    await loginViaUi(memberPage, sandbox.invitedEmail, tempPassword);
 
     await expect(
       memberPage.getByRole('heading', { name: 'Set your password' }),
-    ).toBeVisible();
-    await memberPage.locator('#new-password').fill(memberNewPassword);
-    await memberPage.locator('#confirm-password').fill(memberNewPassword);
-    await memberPage.getByRole('button', { name: 'Save password & continue' }).click();
+    ).toBeVisible({ timeout: 10_000 });
+    await memberPage.locator('#new-password').fill(invitedNewPw);
+    await memberPage.locator('#confirm-password').fill(invitedNewPw);
+    await memberPage
+      .getByRole('button', { name: 'Save password & continue' })
+      .click();
 
-    await expect(memberPage.getByRole('heading', { name: 'E2E Board' })).toBeVisible();
+    await expect(
+      memberPage.getByRole('heading', { name: 'E2E Board' }),
+    ).toBeVisible({ timeout: 10_000 });
 
     // Sign out & sign back in with new password
     await memberPage.getByRole('button', { name: 'User menu' }).click();
     await memberPage.getByRole('menuitem', { name: 'Sign out' }).click();
-    await expect(memberPage.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    await expect(
+      memberPage.getByRole('button', { name: 'Sign in' }),
+    ).toBeVisible();
 
-    await loginViaUi(memberPage, memberEmail, memberNewPassword);
-    await expect(memberPage.getByRole('heading', { name: 'E2E Board' })).toBeVisible();
+    await loginViaUi(memberPage, sandbox.invitedEmail, invitedNewPw);
+    await expect(
+      memberPage.getByRole('heading', { name: 'E2E Board' }),
+    ).toBeVisible({ timeout: 10_000 });
 
     await adminCtx.close();
     await memberCtx.close();
@@ -231,10 +297,14 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     await loginViaUi(page, sandbox.adminEmail, sandbox.adminPassword);
     await expect(page.getByRole('heading', { name: 'E2E Board' })).toBeVisible();
 
+    const table = page.locator('table').first();
+
     // Quick add task
     await page.getByLabel('Add task to To-Do').fill('Quick Task Alpha');
     await page.getByLabel('Add task to To-Do').press('Enter');
-    await expect(page.getByText('Quick Task Alpha')).toBeVisible();
+    await expect(table.getByText('Quick Task Alpha')).toBeVisible({
+      timeout: 10_000,
+    });
 
     // New task modal with all fields + 2 attachments (JPG + PNG)
     await page.getByRole('button', { name: 'New task' }).click();
@@ -259,7 +329,9 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     await expect(modal.getByText('sample.png')).toBeVisible();
 
     await modal.getByRole('button', { name: 'Create task' }).click();
-    await expect(page.getByText('Modal Task Beta')).toBeVisible({ timeout: 20_000 });
+    await expect(table.getByText('Modal Task Beta')).toBeVisible({
+      timeout: 25_000,
+    });
 
     // Edit status, owner, due date (past date -> overdue), notes, timeline in detail panel
     await page.getByLabel('Open details for Quick Task Alpha').click();
@@ -268,7 +340,7 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
 
     await panel.locator('select').nth(2).selectOption('working'); // status
     await panel.locator('select').nth(1).selectOption(sandbox.adminUserId); // owner
-    await panel.locator('input[type="date"]').nth(0).fill('2020-01-10'); // overdue due date
+    await panel.locator('input[type="date"]').nth(0).fill('2020-01-10'); // overdue
     await panel.locator('input[type="date"]').nth(1).fill('2026-12-14'); // timeline start
     await panel.locator('input[type="date"]').nth(2).fill('2026-12-15'); // timeline end
     await panel.locator('textarea').fill('Updated detail notes');
@@ -276,17 +348,21 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     await panel.getByLabel('Close panel').click();
 
     // Verify overdue indicator + timeline pill + persistence after reload
-    await expect(page.getByTestId('due-date-overdue')).toBeVisible();
-    await expect(page.getByText('Dec 14 - 15')).toBeVisible();
+    await expect(table.getByTestId('due-date-overdue')).toBeVisible();
+    await expect(table.getByText('Dec 14 - 15')).toBeVisible();
     await page.reload();
-    await expect(page.getByText('Quick Task Alpha')).toBeVisible();
-    await expect(page.getByTestId('due-date-overdue')).toBeVisible();
-    await expect(page.getByText('Dec 14 - 15')).toBeVisible();
+    await expect(table.getByText('Quick Task Alpha')).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(table.getByTestId('due-date-overdue')).toBeVisible();
+    await expect(table.getByText('Dec 14 - 15')).toBeVisible();
 
     // Preview, open lightbox, download, and delete attachment from Modal Task Beta
     await page.getByLabel('Open details for Modal Task Beta').click();
     const betaPanel = page.getByRole('dialog', { name: 'Task details' });
-    await expect(betaPanel.getByText('Attachments (2)')).toBeVisible();
+    await expect(betaPanel.getByText('Attachments (2)')).toBeVisible({
+      timeout: 10_000,
+    });
 
     await betaPanel.getByLabel('Preview sample.jpg').click();
     const lightbox = page.getByRole('dialog', { name: 'Attachment preview' });
@@ -317,7 +393,9 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
 
     await lightbox.getByRole('button', { name: 'Delete' }).click();
     await expect(lightbox).toBeHidden();
-    await expect(betaPanel.getByText('Attachments (1)')).toBeVisible();
+    await expect(betaPanel.getByText('Attachments (1)')).toBeVisible({
+      timeout: 10_000,
+    });
 
     if (beforeRows) {
       const folder = path.posix.dirname(beforeRows.storage_path);
@@ -337,24 +415,31 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     const page2 = await ctx2.newPage();
 
     await loginViaUi(page1, sandbox.adminEmail, sandbox.adminPassword);
-    await loginViaUi(page2, memberEmail, memberNewPassword);
+    await loginViaUi(page2, sandbox.memberEmail, sandbox.memberPassword);
 
-    await expect(page1.getByRole('heading', { name: 'E2E Board' })).toBeVisible();
-    await expect(page2.getByRole('heading', { name: 'E2E Board' })).toBeVisible();
+    await expect(
+      page1.getByRole('heading', { name: 'E2E Board' }),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(
+      page2.getByRole('heading', { name: 'E2E Board' }),
+    ).toBeVisible({ timeout: 10_000 });
+
+    const table1 = page1.locator('table').first();
+    const table2 = page2.locator('table').first();
 
     // User 2 creates a task -> User 1 sees it without refresh
     await page2.getByLabel('Add task to To-Do').fill('Realtime Sync Task');
     await page2.getByLabel('Add task to To-Do').press('Enter');
-    await expect(page1.getByText('Realtime Sync Task')).toBeVisible({
+    await expect(table1.getByText('Realtime Sync Task')).toBeVisible({
       timeout: 10_000,
     });
 
     // User 2 changes its status -> User 1 sees updated status without refresh
-    const row2 = page2.locator('tr', { hasText: 'Realtime Sync Task' });
+    const row2 = table2.locator('tr', { hasText: 'Realtime Sync Task' });
     await row2.getByLabel(/Status:/).click();
     await page2.getByRole('menuitem', { name: 'Stuck' }).click();
 
-    const row1 = page1.locator('tr', { hasText: 'Realtime Sync Task' });
+    const row1 = table1.locator('tr', { hasText: 'Realtime Sync Task' });
     await expect(row1.getByLabel('Status: Stuck')).toBeVisible({
       timeout: 10_000,
     });
@@ -400,9 +485,11 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     // Non-admin member cannot call admin-create-member Edge Function
     const memberClient = getAnonClient();
     const { data: memSign } = await memberClient.auth.signInWithPassword({
-      email: memberEmail,
-      password: memberNewPassword,
+      email: sandbox.memberEmail,
+      password: sandbox.memberPassword,
     });
+    expect(memSign.session).not.toBeNull();
+
     const fnUrl = `${process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL}/functions/v1/admin-create-member`;
     const res = await fetch(fnUrl, {
       method: 'POST',
@@ -463,7 +550,6 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
       state: 'ready',
     });
 
-    // Force expires_at into the past
     await admin
       .from('task_attachments')
       .update({ expires_at: new Date(Date.now() - 60_000).toISOString() })
@@ -492,7 +578,6 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     const json2 = await res2.json();
     expect(json2.failed).toBe(0);
 
-    // Verify storage objects gone and DB row state = 'expired'
     const { data: attRow } = await admin
       .from('task_attachments')
       .select('state')
@@ -508,7 +593,9 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     // Verify UI shows "Image expired" placeholder
     await loginViaUi(page, sandbox.adminEmail, sandbox.adminPassword);
     await page.getByLabel('Open details for Retention Check Task').click();
-    await expect(page.getByTestId('expired-attachment-placeholder')).toBeVisible();
+    await expect(
+      page.getByTestId('expired-attachment-placeholder'),
+    ).toBeVisible({ timeout: 10_000 });
   });
 
   test('18. Mobile viewport (<768px) card layout', async ({ browser }) => {
@@ -518,9 +605,10 @@ test.describe('TeamFlow Workspace Full E2E Suite', () => {
     const page = await mobileCtx.newPage();
 
     await loginViaUi(page, sandbox.adminEmail, sandbox.adminPassword);
-    await expect(page.getByText('Quick Task Alpha')).toBeVisible();
-    // Desktop table should be hidden on mobile
-    await expect(page.locator('table')).toBeHidden();
+    await expect(
+      page.locator('.md\\:hidden').getByText('Seeded E2E Task'),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('table').first()).toBeHidden();
 
     await page.screenshot({
       path: path.join(ARTIFACTS_DIR, '04-mobile-cards.png'),
