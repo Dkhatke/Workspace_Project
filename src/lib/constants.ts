@@ -1,4 +1,4 @@
-import type { TaskPriority, TaskStatus } from './db.types';
+import type { TaskPriority, TaskStatus } from '@/types/board';
 
 export const STATUS_CONFIG: Record<
   TaskStatus,

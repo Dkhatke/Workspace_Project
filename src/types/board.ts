@@ -1,10 +1,9 @@
-import type {
-  AttachmentState,
-  Database,
-  TaskPriority,
-  TaskStatus,
-  WorkspaceRole,
-} from '@/lib/db.types';
+import type { Database } from '@/lib/db.types';
+
+export type TaskStatus = Database['public']['Enums']['task_status'];
+export type TaskPriority = Database['public']['Enums']['task_priority'];
+export type AttachmentState = Database['public']['Enums']['attachment_state'];
+export type WorkspaceRole = 'admin' | 'member';
 
 export type Profile = Database['public']['Tables']['profiles']['Row'];
 export type Workspace = Database['public']['Tables']['workspaces']['Row'];
@@ -95,5 +94,3 @@ export interface UpdateTaskInput {
   timeline_end?: string | null;
   position?: number;
 }
-
-export type { AttachmentState, TaskPriority, TaskStatus, WorkspaceRole };

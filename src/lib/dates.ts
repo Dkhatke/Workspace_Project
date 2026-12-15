@@ -1,5 +1,5 @@
 import { format, formatDistanceToNowStrict, parseISO } from 'date-fns';
-import type { TaskStatus } from './db.types';
+import type { TaskStatus } from '@/types/board';
 
 export function todayIsoDate(): string {
   return format(new Date(), 'yyyy-MM-dd');
