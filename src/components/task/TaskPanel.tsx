@@ -62,6 +62,7 @@ export function TaskPanel({
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPatchRef = useRef<UpdateTaskInput>({});
   const inFlightCountRef = useRef(0);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const taskIdRef = useRef<string | null>(null);
 
   const uploadQueue = useAttachmentUpload({
@@ -101,21 +102,25 @@ export function TaskPanel({
   }, [task, saveState]);
 
   const persistPatch = useCallback(
-    async (taskId: string, patch: UpdateTaskInput) => {
+    (taskId: string, patch: UpdateTaskInput) => {
       inFlightCountRef.current += 1;
       setSaveState('saving');
-      try {
-        await onUpdateTask(taskId, patch);
-      } finally {
-        inFlightCountRef.current -= 1;
-        if (
-          inFlightCountRef.current === 0 &&
-          !debounceRef.current &&
-          Object.keys(pendingPatchRef.current).length === 0
-        ) {
-          setSaveState('saved');
+      const run = saveChainRef.current.then(async () => {
+        try {
+          await onUpdateTask(taskId, patch);
+        } finally {
+          inFlightCountRef.current -= 1;
+          if (
+            inFlightCountRef.current === 0 &&
+            !debounceRef.current &&
+            Object.keys(pendingPatchRef.current).length === 0
+          ) {
+            setSaveState('saved');
+          }
         }
-      }
+      });
+      saveChainRef.current = run.catch(() => {});
+      return run;
     },
     [onUpdateTask],
   );
